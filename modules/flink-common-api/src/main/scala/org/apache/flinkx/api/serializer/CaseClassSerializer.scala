@@ -21,18 +21,17 @@ import org.apache.flink.annotation.Internal
 import org.apache.flink.api.common.typeutils.CompositeTypeSerializerSnapshot.OuterSchemaCompatibility
 import org.apache.flink.api.common.typeutils.{
   CompositeTypeSerializerSnapshot,
-  CompositeTypeSerializerUtil,
   TypeSerializer,
   TypeSerializerSchemaCompatibility,
   TypeSerializerSnapshot
 }
-import org.apache.flink.api.java.typeutils.runtime.NullableSerializer.NullableSerializerSnapshot
-import org.apache.flink.api.java.typeutils.runtime.{NullableSerializer, TupleSerializerBase}
+import org.apache.flink.api.java.typeutils.runtime.NullableSerializer.{NullableSerializerSnapshot, checkIfNullSupported}
+import org.apache.flink.api.java.typeutils.runtime.TupleSerializerBase
 import org.apache.flink.core.memory.{DataInputView, DataOutputView}
 import org.apache.flink.types.NullFieldException
 import org.apache.flink.util.InstantiationUtil
 import org.apache.flinkx.api.serializer.CaseClassSerializer.EmptyByteArray
-import org.apache.flink.api.common.typeutils.CompositeTypeSerializerUtil.setNestedSerializersSnapshots
+import org.apache.flink.api.common.typeutils.CompositeTypeSerializerUtil.{constructIntermediateCompatibilityResult, setNestedSerializersSnapshots}
 import org.apache.flinkx.api.serializer.ScalaCaseClassSerializerSnapshot.{CurrentVersion, unwrapNullability}
 import org.apache.flinkx.api.{NullMarker, VariableLengthDataType}
 import org.slf4j.{Logger, LoggerFactory}
@@ -264,11 +263,8 @@ final class ScalaCaseClassSerializerSnapshot[T <: scala.Product](
         } else {
           // Compare only the shared leading fields; any extra trailing fields in the new schema are what we migrate
           // (old data is read with fewer fields and the constructor supplies their defaults).
-          val shared       = newNested.zip(oldNested).map { case (n, o) => unwrapNullability(n, o) }
-          val intermediate = CompositeTypeSerializerUtil.constructIntermediateCompatibilityResult[T](
-            shared.map(_._1),
-            shared.map(_._2)
-          )
+          val shared             = newNested.zip(oldNested).map { case (n, o) => unwrapNullability(n, o) }
+          val intermediate       = constructIntermediateCompatibilityResult[T](shared.map(_._1), shared.map(_._2))
           val nullabilityChanged = shared.exists(_._3)
 
           if (intermediate.isIncompatible) {
@@ -298,19 +294,13 @@ object ScalaCaseClassSerializerSnapshot {
       newSnapshot: TypeSerializerSnapshot[_],
       oldSnapshot: TypeSerializerSnapshot[_]
   ): (TypeSerializerSnapshot[_], TypeSerializerSnapshot[_], Boolean) = (newSnapshot, oldSnapshot) match {
-    // Made @nullable: the old data hold no null.
-    case (n: NullableSerializerSnapshot[_], o) if !isNullable(o) =>
+    // Made @nullable: the old data hold no null
+    case (n: NullableSerializerSnapshot[_], o) if !o.isInstanceOf[NullableSerializerSnapshot[_]] =>
       (n.getNestedSerializerSnapshots()(0), o, true)
-    // No longer @nullable: the old data may hold nulls, the new serializer must support them.
-    case (n, o: NullableSerializerSnapshot[_]) if !isNullable(n) && supportsNull(n) =>
-      (n, o.getNestedSerializerSnapshots()(0), true)
-    case _ =>
-      (newSnapshot, oldSnapshot, false)
+    // No longer @nullable: the old data may hold nulls, the new serializer must support them
+    case (n, o: NullableSerializerSnapshot[_]) if !n.isInstanceOf[NullableSerializerSnapshot[_]] &&
+      checkIfNullSupported(n.restoreSerializer()) => (n, o.getNestedSerializerSnapshots()(0), true)
+    case _ => (newSnapshot, oldSnapshot, false)
   }
 
-  private def isNullable(snapshot: TypeSerializerSnapshot[_]): Boolean =
-    snapshot.isInstanceOf[NullableSerializerSnapshot[_]]
-
-  private def supportsNull(snapshot: TypeSerializerSnapshot[_]): Boolean =
-    NullableSerializer.checkIfNullSupported(snapshot.restoreSerializer())
 }
