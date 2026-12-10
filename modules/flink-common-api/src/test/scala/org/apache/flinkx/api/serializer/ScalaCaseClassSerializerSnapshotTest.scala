@@ -2,6 +2,7 @@ package org.apache.flinkx.api.serializer
 
 import org.apache.flink.api.common.typeutils.base.{IntSerializer, StringSerializer}
 import org.apache.flink.api.common.typeutils.{TypeSerializer, TypeSerializerSnapshot}
+import org.apache.flink.api.java.typeutils.runtime.NullableSerializer
 import org.apache.flink.core.memory.{DataInputDeserializer, DataOutputSerializer}
 import org.apache.flinkx.api.serializer.ScalaCaseClassSerializerSnapshotTest._
 import org.scalatest.flatspec.AnyFlatSpec
@@ -36,6 +37,34 @@ class ScalaCaseClassSerializerSnapshotTest extends AnyFlatSpec with Matchers {
 
   it should "be incompatible when a shared leading field changes type" in {
     val registered = serializerOf(intSer).snapshotConfiguration()
+    val restored   = savepointed[Evolved](serializerOf(stringSer))
+
+    registered.resolveSchemaCompatibility(restored) shouldBe Symbol("incompatible")
+  }
+
+  it should "be compatibleAfterMigration when a field becomes @nullable" in {
+    val registered = serializerOf(nullable(intSer)).snapshotConfiguration()
+    val restored   = savepointed[Evolved](serializerOf(intSer))
+
+    registered.resolveSchemaCompatibility(restored) shouldBe Symbol("compatibleAfterMigration")
+  }
+
+  it should "be compatibleAfterMigration when a field is no longer @nullable and its serializer supports null" in {
+    val registered = serializerOf(stringSer).snapshotConfiguration()
+    val restored   = savepointed[Evolved](serializerOf(nullable(stringSer)))
+
+    registered.resolveSchemaCompatibility(restored) shouldBe Symbol("compatibleAfterMigration")
+  }
+
+  it should "be incompatible when a field is no longer @nullable and its serializer doesn't support null" in {
+    val registered = serializerOf(intSer).snapshotConfiguration()
+    val restored   = savepointed[Evolved](serializerOf(nullable(intSer)))
+
+    registered.resolveSchemaCompatibility(restored) shouldBe Symbol("incompatible")
+  }
+
+  it should "be incompatible when a field becomes @nullable and changes type" in {
+    val registered = serializerOf(nullable(intSer)).snapshotConfiguration()
     val restored   = savepointed[Evolved](serializerOf(stringSer))
 
     registered.resolveSchemaCompatibility(restored) shouldBe Symbol("incompatible")
@@ -98,6 +127,37 @@ class ScalaCaseClassSerializerSnapshotTest extends AnyFlatSpec with Matchers {
     restoredOldSnap.restoreSerializer().deserialize(in) should be(Evolved("x", 0))
   }
 
+  "a field made @nullable" should "be migrated from the old data" in {
+    val from = serializerOf(stringSer, intSer)
+    val to   = serializerOf(stringSer, nullable(intSer))
+
+    migrated(Evolved("x", 1), from, to) should be(Evolved("x", 1))
+  }
+
+  "a field no longer @nullable" should "be migrated from the old data holding null" in {
+    migrated(Evolved(null), from = serializerOf(nullable(stringSer)), to = serializerOf(stringSer)) should be(
+      Evolved(null)
+    )
+  }
+
+  /** Writes the record with the old serializer, then migrates it to the new serializer the way Flink does. */
+  private def migrated(
+      record: Evolved,
+      from: CaseClassSerializer[Evolved],
+      to: CaseClassSerializer[Evolved]
+  ): Evolved = {
+    val out = new DataOutputSerializer(1024)
+    TypeSerializerSnapshot.writeVersionedSnapshot(out, from.snapshotConfiguration())
+    from.serialize(record, out)
+    val in              = new DataInputDeserializer(out.getSharedBuffer)
+    val restoredOldSnap = TypeSerializerSnapshot.readVersionedSnapshot[Evolved](in, getClass.getClassLoader)
+    to.snapshotConfiguration().resolveSchemaCompatibility(restoredOldSnap) shouldBe Symbol("compatibleAfterMigration")
+
+    val migratedOut = new DataOutputSerializer(1024)
+    to.serialize(restoredOldSnap.restoreSerializer().deserialize(in), migratedOut)
+    to.deserialize(new DataInputDeserializer(migratedOut.getSharedBuffer))
+  }
+
 }
 
 object ScalaCaseClassSerializerSnapshotTest {
@@ -107,6 +167,9 @@ object ScalaCaseClassSerializerSnapshotTest {
 
   val stringSer: TypeSerializer[_] = StringSerializer.INSTANCE
   val intSer: TypeSerializer[_]    = IntSerializer.INSTANCE
+
+  /** The serializer of a @nullable field whose serializer doesn't support null. */
+  def nullable(serializer: TypeSerializer[_]): TypeSerializer[_] = NullableSerializer.wrap(serializer, true)
 
   def serializerOf(fieldSerializers: TypeSerializer[_]*): CaseClassSerializer[Evolved] =
     new CaseClassSerializer[Evolved](classOf[Evolved], fieldSerializers.toArray, false)
