@@ -1,5 +1,5 @@
 addSbtPlugin("org.scalameta"  % "sbt-scalafmt"         % "2.6.2")
-addSbtPlugin("org.scalameta"  % "sbt-mdoc"             % "2.9.3")
+addSbtPlugin("org.scalameta"  % "sbt-mdoc"             % "2.10.0")
 addSbtPlugin("com.github.sbt" % "sbt-protobuf"         % "0.9.0")
 addSbtPlugin("io.shiftleft"   % "sbt-ci-release-early" % "2.1.16")
 addSbtPlugin("com.typesafe"   % "sbt-mima-plugin"      % "1.2.1")
