@@ -299,6 +299,14 @@ lazy val docs = (projectMatrix in file("modules/docs")) // important: it must no
   .settings(
     mdocIn         := new File("api-docs"),
     publish / skip := true,
+    // mdoc 2.9.3 dropped the `com.lihaoyi:*` exclusion it used to declare on its `scalameta_2.13`
+    // dependency, so `sourcecode_2.13` leaks into the Scala 3 docs graph next to `sourcecode_3` and
+    // sbt fails the resolution with conflicting cross-version suffixes. Restore the 2.9.2 graph.
+    excludeDependencies ++=
+      (CrossVersion.partialVersion(scalaVersion.value) match {
+        case Some((3, _)) => Seq(ExclusionRule("com.lihaoyi", "sourcecode_2.13"))
+        case _            => Nil
+      }),
     libraryDependencies ++= Seq(
       "org.apache.flink" % "flink-streaming-java" % flinkVersion1
     )
